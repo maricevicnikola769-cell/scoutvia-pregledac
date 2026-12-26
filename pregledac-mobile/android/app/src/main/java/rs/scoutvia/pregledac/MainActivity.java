@@ -167,6 +167,11 @@ public class MainActivity extends Activity {
 
     // ---------- kartice ----------
 
+    void otvori(String url) {
+        if (aktivna == null) { novaKartica(url); return; }
+        aktivna.web.loadUrl(url);
+    }
+
     Kartica novaKartica(String url) {
         Kartica k = new Kartica();
         k.web = napraviWeb(k);
