@@ -16,7 +16,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Stalni potpis: svaka nova verzija se instalira preko stare, bez brisanja aplikacije.
+    // Ključ NIJE u kodu: GitHub ga pravi iz tajne SCOUTVIA_KLJUC (Settings → Secrets) pri svakom pravljenju.
+    def kljuc = file('scoutvia.jks')
+    signingConfigs {
+        scoutvia {
+            storeFile kljuc
+            storePassword System.getenv('SCOUTVIA_LOZINKA') ?: ''
+            keyAlias 'scoutvia'
+            keyPassword System.getenv('SCOUTVIA_LOZINKA') ?: ''
+        }
+    }
     buildTypes {
+        debug {
+            if (kljuc.exists()) signingConfig signingConfigs.scoutvia
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'

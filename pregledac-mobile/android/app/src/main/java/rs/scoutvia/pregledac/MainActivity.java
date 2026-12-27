@@ -35,6 +35,7 @@ import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -45,13 +46,19 @@ import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.net.URLEncoder;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 // Scoutvia Pregledač za Android: pravi pregledač sa karticama i adresnom trakom.
 // - Početna strana i pretraga idu na tvoj Scoutvia sajt (Internet pretraga).
@@ -75,12 +82,17 @@ public class MainActivity extends Activity {
     ValueCallback<Uri[]> cekaFajl;
     View punEkran;
     WebChromeClient.CustomViewCallback punEkranKraj;
+    volatile boolean tamno, reklame = true;
+    final Set<String> listaReklama = new HashSet<>();
+    JSONArray istorija;
 
     static class Kartica {
         WebView web;
+        boolean privatna;   // ne pamti se u istoriji ni među karticama
         volatile String url = "";
         String naslov = "";
         boolean latinica;   // prevod na srpski: Google daje ćirilicu, pa je pretvaramo u latinicu
+        String zaAnalizu;   // tekst strane (JSON) koji čeka da ga predamo strani za analizu
     }
 
     @Override
@@ -160,10 +172,15 @@ public class MainActivity extends Activity {
 
         setContentView(koren);
         CookieManager.getInstance().setAcceptCookie(true);
+        SharedPreferences pod = getSharedPreferences("pregledac", MODE_PRIVATE);
+        tamno = pod.getBoolean("tamno", false);
+        reklame = pod.getBoolean("reklame", true);
+        for (String r : asset("reklame.txt").split("\n")) { String t = r.trim().toLowerCase(); if (!t.isEmpty() && !t.startsWith("#")) listaReklama.add(t); }
 
         String spoljna = adresaIzNamere(getIntent());
         if (!vratiKartice()) novaKartica(spoljna != null ? spoljna : POCETNA);
         else if (spoljna != null) novaKartica(spoljna);
+        proveriAzuriranje(false);
     }
 
     // ---------- kartice ----------
@@ -173,8 +190,11 @@ public class MainActivity extends Activity {
         aktivna.web.loadUrl(url);
     }
 
-    Kartica novaKartica(String url) {
+    Kartica novaKartica(String url) { return novaKartica(url, false); }
+
+    Kartica novaKartica(String url, boolean privatna) {
         Kartica k = new Kartica();
+        k.privatna = privatna;
         k.web = napraviWeb(k);
         kartice.add(k);
         izaberi(k);
@@ -195,6 +215,7 @@ public class MainActivity extends Activity {
         if (i < 0) return;
         kartice.remove(i);
         sadrzaj.removeView(k.web);
+        if (k.privatna) { k.web.clearHistory(); k.web.clearFormData(); }
         k.web.destroy();
         if (kartice.isEmpty()) { novaKartica(POCETNA); return; }
         if (k == aktivna) izaberi(kartice.get(Math.max(0, i - 1)));
@@ -205,13 +226,15 @@ public class MainActivity extends Activity {
         List<String> stavke = new ArrayList<>();
         for (Kartica k : kartice) {
             String t = k.naslov == null || k.naslov.isEmpty() ? k.url : k.naslov;
-            stavke.add((k == aktivna ? "● " : "") + (t.length() > 60 ? t.substring(0, 60) + "…" : t));
+            stavke.add((k == aktivna ? "● " : "") + (k.privatna ? "🕶 " : "") + (t.length() > 60 ? t.substring(0, 60) + "…" : t));
         }
         stavke.add("＋ Nova kartica");
+        stavke.add("🕶 Nova privatna kartica");
         new AlertDialog.Builder(this)
             .setTitle("Kartice (" + kartice.size() + ")")
             .setItems(stavke.toArray(new String[0]), (d, i) -> {
                 if (i == kartice.size()) novaKartica(POCETNA);
+                else if (i == kartice.size() + 1) novaKartica(POCETNA, true);
                 else izaberi(kartice.get(i));
             })
             .setNeutralButton("Zatvori ovu", (d, w) -> { if (aktivna != null) zatvori(aktivna); })
@@ -225,14 +248,15 @@ public class MainActivity extends Activity {
 
     void prikaziMeni(View v) {
         PopupMenu pm = new PopupMenu(this, v);
-        pm.getMenu().add(0, 1, 0, "Nova kartica");
-        pm.getMenu().add(0, 2, 0, "Osveži");
-        pm.getMenu().add(0, 3, 0, "Napred");
-        pm.getMenu().add(0, 4, 0, "Napravi izveštaj za ovu stranu");
-        pm.getMenu().add(0, 5, 0, "Sačuvaj kao PDF");
-        pm.getMenu().add(0, 6, 0, "Podeli link");
-        pm.getMenu().add(0, 7, 0, "Otvori u drugom pregledaču");
-        pm.getMenu().add(0, 8, 0, jePrevod(aktivna == null ? "" : aktivna.url) ? "Prevod: jezik ili original" : "Prevedi stranu");
+        String[][] stavke = {
+            { "9", "🔍 Analiziraj ovu stranu" }, { "10", "☆ Dodaj u omiljene" }, { "11", "⭐ Omiljeni sajtovi" }, { "12", "📲 Pošalji na računar" },
+            { "13", "🕘 Istorija" }, { "1", "Nova kartica" }, { "14", "🕶 Nova privatna kartica" }, { "15", "📖 Režim čitanja" },
+            { "8", jePrevod(aktivna == null ? "" : aktivna.url) ? "Prevod: jezik ili original" : "🌐 Prevedi stranu" },
+            { "4", "Napravi izveštaj za ovu stranu" }, { "5", "Sačuvaj kao PDF" }, { "6", "Podeli link" }, { "7", "Otvori u drugom pregledaču" },
+            { "2", "Osveži" }, { "3", "Napred" }, { "16", "🌙 Tamni režim za sve sajtove" }, { "17", "🛡 Blokiraj reklame" }, { "18", "⬆ Proveri novu verziju" } };
+        for (int i = 0; i < stavke.length; i++) pm.getMenu().add(0, Integer.parseInt(stavke[i][0]), i, stavke[i][1]);
+        pm.getMenu().findItem(16).setCheckable(true).setChecked(tamno);
+        pm.getMenu().findItem(17).setCheckable(true).setChecked(reklame);
         pm.setOnMenuItemClickListener(item -> {
             if (aktivna == null) return true;
             WebView w = aktivna.web;
@@ -242,7 +266,10 @@ public class MainActivity extends Activity {
                 case 3: if (w.canGoForward()) w.goForward(); break;
                 case 4: {
                     String tema = aktivna.naslov == null || aktivna.naslov.isEmpty() ? aktivna.url : aktivna.naslov;
-                    novaKartica(POCETNA + "/?izvestaj=1&ideja=" + kodiraj(tema));
+                    String izv = POCETNA + "/?izvestaj=1&ideja=" + kodiraj(tema);
+                    String o = original(aktivna.url);
+                    if (o.startsWith("http") && !o.startsWith(POCETNA)) izv += "&linkovi=" + kodiraj(o);
+                    novaKartica(izv);
                     break;
                 }
                 case 5: stampajStranu(w, aktivna.naslov); break;
@@ -255,6 +282,16 @@ public class MainActivity extends Activity {
                 }
                 case 7: spolja(aktivna.url); break;
                 case 8: prevedi(aktivna); break;
+                case 9: analiziraj(aktivna); break;
+                case 10: omiljeni(aktivna, "dodaj"); break;
+                case 11: novaKartica(POCETNA + "/omiljeni.html"); break;
+                case 12: omiljeni(aktivna, "posalji"); break;
+                case 13: prikaziIstoriju(""); break;
+                case 14: novaKartica(POCETNA, true); break;
+                case 15: citanje(w); break;
+                case 16: tamno = !tamno; podesi("tamno", tamno); for (Kartica x : kartice) primeniTamno(x.web); break;
+                case 17: reklame = !reklame; podesi("reklame", reklame); w.reload(); poruka(reklame ? "Reklame se blokiraju." : "Reklame više nisu blokirane."); break;
+                case 18: proveriAzuriranje(true); break;
             }
             return true;
         });
@@ -284,6 +321,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
         w.addJavascriptInterface(new Most(k), "ScoutviaAndroid");
+        if (k.privatna) { s.setCacheMode(WebSettings.LOAD_NO_CACHE); s.setSaveFormData(false); }
 
         w.setWebViewClient(new WebViewClient() {
             @Override
@@ -308,6 +346,13 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                if (reklame && !req.isForMainFrame() && jeReklama(req.getUrl().getHost()))
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                return null;
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, Bitmap ikona) {
                 k.url = url;
                 if (k == aktivna) { osveziTraku(); napredak.setVisibility(View.VISIBLE); }
@@ -316,9 +361,15 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 k.url = url;
+                if (k.zaAnalizu != null && url.startsWith(POCETNA + "/analiza.html")) {
+                    view.evaluateJavascript("window.__scoutviaTekst=" + k.zaAnalizu + ";window.dispatchEvent(new Event('scoutvia-tekst'))", null);
+                    k.zaAnalizu = null;
+                }
                 if (k.latinica && jePrevod(url)) view.evaluateJavascript(latinicaJs(), null);
                 else if (!jePrevod(url)) k.latinica = false;
                 k.naslov = view.getTitle();
+                primeniTamno(view);
+                if (!k.privatna) upisiIstoriju(url, k.naslov);
                 if (k == aktivna) { osveziTraku(); napredak.setVisibility(View.GONE); }
                 sacuvajKartice();
             }
@@ -453,6 +504,179 @@ public class MainActivity extends Activity {
         }).show();
     }
 
+    // Analiziraj ovu stranu: tekst strane ide Scoutvia AI-ju, analiza se otvara u novoj kartici
+    void analiziraj(Kartica k) {
+        final String izvor = original(k.url);
+        if (!izvor.startsWith("http") || izvor.startsWith(POCETNA)) { poruka("Otvori neki sajt (npr. konkurenta), pa izaberi Analiziraj."); return; }
+        k.web.evaluateJavascript("(document.title+'\\n'+(document.body?document.body.innerText:'')).slice(0,20000)", v -> {
+            Kartica n = novaKartica(POCETNA + "/analiza.html?t=1&url=" + kodiraj(izvor));
+            n.zaAnalizu = (v == null || !v.startsWith("\"")) ? "''" : v;   // v je već JSON tekst
+        });
+    }
+
+    // ---------- omiljeni, slanje na računar, istorija, čitanje, tamni režim, reklame, nova verzija ----------
+    String asset(String ime) {
+        try (java.io.InputStream in = getAssets().open(ime)) {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096]; int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return b.toString("UTF-8");
+        } catch (Exception e) { return ""; }
+    }
+
+    void podesi(String kljuc, boolean v) { getSharedPreferences("pregledac", MODE_PRIVATE).edit().putBoolean(kljuc, v).apply(); }
+
+    boolean jeReklama(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase();
+        while (h.contains(".")) {
+            if (listaReklama.contains(h)) return true;
+            h = h.substring(h.indexOf('.') + 1);
+        }
+        return false;
+    }
+
+    void omiljeni(Kartica k, String radnja) {
+        String u = original(k.url);
+        if (!u.startsWith("http") || u.startsWith(POCETNA)) {
+            if ("dodaj".equals(radnja)) novaKartica(POCETNA + "/omiljeni.html"); else poruka("Otvori neki sajt, pa ga pošalji.");
+            return;
+        }
+        String naslov = k.naslov == null ? "" : k.naslov;
+        novaKartica(POCETNA + "/omiljeni.html?" + radnja + "=" + kodiraj(u) + "&naslov=" + kodiraj(naslov) + ("posalji".equals(radnja) ? "&od=telefon" : ""));
+    }
+
+    String tamnoCss;
+    void primeniTamno(WebView w) {
+        if (tamnoCss == null) tamnoCss = JSONObject.quote(asset("tamno.css"));
+        String u = w.getUrl();
+        if (tamno && u != null && u.startsWith("http"))
+            w.evaluateJavascript("(function(){var s=document.getElementById('sv-tamno');if(!s){s=document.createElement('style');s.id='sv-tamno';(document.head||document.documentElement).appendChild(s);}s.textContent=" + tamnoCss + ";})()", null);
+        else w.evaluateJavascript("(function(){var s=document.getElementById('sv-tamno');if(s)s.remove();})()", null);
+    }
+
+    void citanje(WebView w) {
+        String js = asset("citanje.js");
+        if (js.isEmpty()) return;
+        w.evaluateJavascript(js, v -> { if ("\"malo\"".equals(v)) poruka("Na ovoj strani nema dovoljno teksta za režim čitanja. Najbolje radi na člancima i vestima."); });
+    }
+
+    JSONArray istorija() {
+        if (istorija == null) {
+            try { istorija = new JSONArray(getSharedPreferences("pregledac", MODE_PRIVATE).getString("istorija", "[]")); }
+            catch (Exception e) { istorija = new JSONArray(); }
+        }
+        return istorija;
+    }
+
+    void upisiIstoriju(String url, String naslov) {
+        if (url == null || !url.startsWith("http")) return;
+        try {
+            JSONArray stara = istorija();
+            if (stara.length() > 0 && url.equals(stara.getJSONObject(0).optString("u"))) {
+                if (naslov != null && !naslov.isEmpty()) stara.getJSONObject(0).put("n", naslov);
+            } else {
+                JSONArray nova = new JSONArray();
+                nova.put(new JSONObject().put("u", url).put("n", naslov == null ? "" : naslov).put("t", System.currentTimeMillis()));
+                for (int i = 0; i < stara.length() && i < 999; i++) nova.put(stara.get(i));
+                istorija = nova;
+            }
+            getSharedPreferences("pregledac", MODE_PRIVATE).edit().putString("istorija", istorija.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    void prikaziIstoriju(String trazi) {
+        final List<String> adrese = new ArrayList<>();
+        final List<String> redovi = new ArrayList<>();
+        String q = trazi == null ? "" : trazi.trim().toLowerCase();
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("d.M. HH:mm", java.util.Locale.getDefault());
+        JSONArray l = istorija();
+        for (int i = 0; i < l.length() && redovi.size() < 200; i++) {
+            JSONObject x = l.optJSONObject(i);
+            if (x == null) continue;
+            String u = x.optString("u"), n = x.optString("n");
+            if (!q.isEmpty() && !(u + " " + n).toLowerCase().contains(q)) continue;
+            String host = Uri.parse(u).getHost();
+            String naslov = n.isEmpty() ? (host == null ? u : host) : n;
+            if (naslov.length() > 70) naslov = naslov.substring(0, 70) + "…";
+            adrese.add(u);
+            redovi.add(naslov + "\n" + f.format(new java.util.Date(x.optLong("t"))) + " · " + (host == null ? "" : host.replaceFirst("^www\\.", "")));
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(q.isEmpty() ? "🕘 Istorija" : "🕘 Istorija: „" + trazi.trim() + "“");
+        if (redovi.isEmpty()) b.setMessage(q.isEmpty() ? "Istorija je prazna. Privatne kartice se ne pamte." : "Nema rezultata.");
+        else b.setItems(redovi.toArray(new String[0]), (d, i) -> otvori(adrese.get(i)));
+        b.setNeutralButton("Pretraži", (d, w) -> {
+            EditText polje = new EditText(this);
+            polje.setSingleLine(true);
+            polje.setHint("npr. pekara ili ime sajta");
+            new AlertDialog.Builder(this).setTitle("Pretraži istoriju").setView(polje)
+                .setPositiveButton("Traži", (d2, w2) -> prikaziIstoriju(polje.getText().toString()))
+                .setNegativeButton("Otkaži", null).show();
+        });
+        b.setNegativeButton("Obriši sve", (d, w) -> new AlertDialog.Builder(this).setMessage("Obrisati celu istoriju sa telefona?")
+            .setPositiveButton("Obriši", (d2, w2) -> {
+                istorija = new JSONArray();
+                getSharedPreferences("pregledac", MODE_PRIVATE).edit().putString("istorija", "[]").apply();
+                poruka("Istorija je obrisana.");
+            }).setNegativeButton("Ne", null).show());
+        b.setPositiveButton("Zatvori", null);
+        b.show();
+    }
+
+    // Nova verzija: proverava GitHub (Releases) najviše jednom dnevno, ili odmah iz menija
+    static final String REPO = "maricevicnikola769-cell/scoutvia-pregledac";
+    static boolean novija(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int p = i < x.length ? broj(x[i]) : 0, q = i < y.length ? broj(y[i]) : 0;
+            if (p != q) return p > q;
+        }
+        return false;
+    }
+    static int broj(String s) { try { return Integer.parseInt(s.replaceAll("\\D", "")); } catch (Exception e) { return 0; } }
+
+    void proveriAzuriranje(boolean rucno) {
+        SharedPreferences sp = getSharedPreferences("pregledac", MODE_PRIVATE);
+        long sad = System.currentTimeMillis();
+        if (!rucno && sad - sp.getLong("provera", 0) < 24L * 3600 * 1000) return;
+        sp.edit().putLong("provera", sad).apply();
+        if (rucno) poruka("Proveravam…");
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setConnectTimeout(10000); c.setReadTimeout(10000);
+                if (c.getResponseCode() != 200) throw new Exception("GitHub " + c.getResponseCode());
+                java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+                try (java.io.InputStream in = c.getInputStream()) { byte[] buf = new byte[8192]; int n; while ((n = in.read(buf)) > 0) b.write(buf, 0, n); }
+                JSONObject d = new JSONObject(b.toString("UTF-8"));
+                String tag = d.optString("tag_name"), v = tag.replaceFirst("^.*?v(?=\\d)", "");
+                String apk = null;
+                JSONArray as = d.optJSONArray("assets");
+                for (int i = 0; as != null && i < as.length(); i++) if (as.getJSONObject(i).optString("name").endsWith(".apk")) apk = as.getJSONObject(i).optString("browser_download_url");
+                String moja = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                final String link = apk, verzija = v;
+                if (link == null || !novija(v, moja == null ? "0" : moja)) { if (rucno) poruka("Imaš najnoviju verziju (" + moja + ")."); return; }
+                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Nova verzija " + verzija)
+                    .setMessage("Stigla je nova verzija Scoutvia Pregledača. Preuzmi je, pa dodirni obaveštenje o preuzimanju da je instaliraš.")
+                    .setPositiveButton("Preuzmi", (d1, w1) -> preuzmiApk(link, verzija))
+                    .setNegativeButton("Kasnije", null).show());
+            } catch (Exception e) { if (rucno) poruka("Provera nije uspela: " + e.getMessage()); }
+        }).start();
+    }
+
+    void preuzmiApk(String link, String verzija) {
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(link));
+            r.setMimeType("application/vnd.android.package-archive");
+            r.setTitle("Scoutvia Pregledač " + verzija);
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "scoutvia-pregledac-" + cistoIme(verzija) + ".apk");
+            ((DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE)).enqueue(r);
+            poruka("Preuzimam novu verziju. Kad se završi, dodirni obaveštenje da je instaliraš.");
+        } catch (Exception e) { spolja(link); }
+    }
+
     String latinicaCache;
     String latinicaJs() {
         if (latinicaCache == null) {
@@ -505,10 +729,10 @@ public class MainActivity extends Activity {
     void sacuvajKartice() {
         try {
             JSONArray a = new JSONArray();
-            for (Kartica k : kartice) if (k.url != null && k.url.startsWith("http")) a.put(k.url);
+            for (Kartica k : kartice) if (!k.privatna && k.url != null && k.url.startsWith("http")) a.put(k.url);
             getSharedPreferences("pregledac", MODE_PRIVATE).edit()
                 .putString("kartice", a.toString())
-                .putInt("aktivna", Math.max(0, kartice.indexOf(aktivna)))
+                .putInt("aktivna", Math.max(0, Math.min(a.length() - 1, kartice.indexOf(aktivna))))
                 .apply();
         } catch (Exception ignored) { }
     }
