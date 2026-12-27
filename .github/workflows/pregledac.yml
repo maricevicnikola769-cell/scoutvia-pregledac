@@ -30,6 +30,19 @@ jobs:
         run: npm ci
       - name: Pripremi Android projekat
         run: npx cap sync android
+      - name: Stalni potpis (iz GitHub tajne SCOUTVIA_KLJUC)
+        env:
+          KLJUC: ${{ secrets.SCOUTVIA_KLJUC }}
+        run: |
+          if [ -n "$KLJUC" ]; then
+            LOZ="${KLJUC%%:*}"
+            echo "::add-mask::$LOZ"
+            echo "SCOUTVIA_LOZINKA=$LOZ" >> "$GITHUB_ENV"
+            printf '%s' "${KLJUC#*:}" | tr -d '\r\n ' | base64 -d > android/app/scoutvia.jks
+            echo "Stalni potpis je spreman."
+          else
+            echo "::warning::Nema tajne SCOUTVIA_KLJUC: aplikacija se potpisuje privremenim ključem (pre instalacije obriši staru)."
+          fi
       - name: Napravi APK
         working-directory: pregledac-mobile/android
         run: |
