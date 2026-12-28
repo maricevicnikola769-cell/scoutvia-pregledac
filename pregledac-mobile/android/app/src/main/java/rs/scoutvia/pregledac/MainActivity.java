@@ -354,6 +354,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap ikona) {
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // nova strana: ne drži ekran više
                 k.url = url;
                 if (k == aktivna) { osveziTraku(); napredak.setVisibility(View.VISIBLE); }
             }
@@ -814,6 +815,16 @@ public class MainActivity extends Activity {
 
         boolean dozvoljeno() {
             try { return SCOUTVIA_HOST.equals(Uri.parse(k.url).getHost()); } catch (Exception e) { return false; }
+        }
+
+        // Scoutvia javlja da AI radi (izveštaj, analiza): ekran ostaje upaljen dok ne stigne odgovor
+        @JavascriptInterface
+        public void ekran(boolean upaljen) {
+            if (!dozvoljeno()) return;
+            runOnUiThread(() -> {
+                if (upaljen) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
         }
 
         @JavascriptInterface
