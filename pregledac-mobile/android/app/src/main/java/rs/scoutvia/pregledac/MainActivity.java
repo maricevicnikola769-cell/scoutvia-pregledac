@@ -249,7 +249,7 @@ public class MainActivity extends Activity {
     void prikaziMeni(View v) {
         PopupMenu pm = new PopupMenu(this, v);
         String[][] stavke = {
-            { "9", "🔍 Analiziraj ovu stranu" }, { "10", "☆ Dodaj u omiljene" }, { "11", "⭐ Omiljeni sajtovi" }, { "12", "📲 Pošalji na računar" },
+            { "9", "🔍 Analiziraj ovu stranu" }, { "10", "☆ Dodaj u omiljene" }, { "11", "⭐ Omiljeni sajtovi" }, { "19", "📁 Sačuvani projekti" }, { "12", "📲 Pošalji na računar" },
             { "13", "🕘 Istorija" }, { "1", "Nova kartica" }, { "14", "🕶 Nova privatna kartica" }, { "15", "📖 Režim čitanja" },
             { "8", jePrevod(aktivna == null ? "" : aktivna.url) ? "Prevod: jezik ili original" : "🌐 Prevedi stranu" },
             { "4", "Napravi izveštaj za ovu stranu" }, { "5", "Sačuvaj kao PDF" }, { "6", "Podeli link" }, { "7", "Otvori u drugom pregledaču" },
@@ -292,6 +292,7 @@ public class MainActivity extends Activity {
                 case 16: tamno = !tamno; podesi("tamno", tamno); for (Kartica x : kartice) primeniTamno(x.web); break;
                 case 17: reklame = !reklame; podesi("reklame", reklame); w.reload(); poruka(reklame ? "Reklame se blokiraju." : "Reklame više nisu blokirane."); break;
                 case 18: proveriAzuriranje(true); break;
+                case 19: novaKartica(POCETNA + "/projekti.html"); break;
             }
             return true;
         });
