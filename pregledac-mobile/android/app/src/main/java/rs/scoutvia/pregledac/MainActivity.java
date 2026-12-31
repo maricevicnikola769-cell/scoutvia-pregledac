@@ -16,6 +16,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.provider.MediaStore;
@@ -85,6 +87,8 @@ public class MainActivity extends Activity {
     volatile boolean tamno, reklame = true;
     final Set<String> listaReklama = new HashSet<>();
     JSONArray istorija;
+    volatile boolean traziRadi = false;   // Traži i pročitaj: ekran ostaje upaljen dok program čita sajtove
+    final Handler rucka = new Handler(Looper.getMainLooper());
 
     static class Kartica {
         WebView web;
@@ -355,7 +359,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap ikona) {
-                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // nova strana: ne drži ekran više
+                if (!traziRadi) getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // nova strana: ne drži ekran više
                 k.url = url;
                 if (k == aktivna) { osveziTraku(); napredak.setVisibility(View.VISIBLE); }
             }
@@ -809,6 +813,101 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> Toast.makeText(MainActivity.this, tekst, Toast.LENGTH_LONG).show());
     }
 
+    // ---------- Traži i pročitaj: Google pretraga u novoj kartici, pa sajtovi jedan po jedan; tekst se vraća Scoutvia projektu ----------
+    static final String IZVUCI_REZULTATE = "(function(){var iz=function(h){try{var u=new URL(h,location.href);if(/(^|\\.)google\\./.test(u.hostname)&&u.pathname==='/url')return u.searchParams.get('q')||u.searchParams.get('url')||'';return u.href;}catch(e){return '';}};"
+        + "var los=function(h){return /(^|\\.)(google|youtube|gstatic|googleusercontent|googleadservices|doubleclick|blogger|schema)\\./.test(h)||/^(accounts|support|policies|maps)\\./.test(h);};"
+        + "var vid={},out=[];var koren=document.querySelector('#rso')||document.querySelector('#search')||document.querySelector('#center_col')||document.querySelector('#main')||document.body;"
+        + "var l=[].slice.call(koren.querySelectorAll('a[href] h3, a[href] [role=heading]')).map(function(h){return h.closest('a');}).concat([].slice.call(koren.querySelectorAll('a[href]')));"
+        + "for(var i=0;i<l.length&&out.length<10;i++){var a=l[i];if(!a)continue;var url=iz(a.getAttribute('href')||'');if(!/^https?:/.test(url))continue;var host='';try{host=new URL(url).hostname;}catch(e){continue;}"
+        + "if(los(host)||vid[host])continue;var h=a.querySelector('h3, [role=heading]');var nas=((h&&h.innerText)||a.innerText||'').trim().split('\\n')[0];if(nas.length<6)continue;vid[host]=1;out.push({url:url,naslov:nas.slice(0,200)});}"
+        + "return out;})()";
+    static final String STANJE_GOOGLE = "(function(){var t=document.body?document.body.innerText.slice(0,3000):'';return (document.querySelector('#captcha-form, iframe[src*=\"recaptcha\"], form[action*=\"sorry\"]')||/unusual traffic|neuobičajen|nisam robot|not a robot/i.test(t))?'robot':(document.querySelector('form[action*=\"consent\"], #L2AGLb')?'kolacici':'ok');})()";
+    static final String CITAJ_STRANU = "(document.title+'\\n'+(document.body?document.body.innerText:'')).replace(/\\n{3,}/g,'\\n\\n').slice(0,6000)";
+
+    static String izJsString(String v) {   // evaluateJavascript vraća JSON; string pretvaramo nazad u tekst
+        try { return new JSONArray("[" + v + "]").optString(0, ""); } catch (Exception e) { return ""; }
+    }
+
+    void traziIProcitaj(Kartica izvor, String cb, String upit, int n, String jezik, boolean zatvori) {
+        if (traziRadi) { vratiPretragu(izvor, cb, "{\"ok\":false,\"greska\":\"Već tražim nešto drugo. Sačekaj da završi.\"}"); return; }
+        traziRadi = true;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        String jz = jezik != null && jezik.matches("sr|en|de|nl|fr|it|es|ru|hu|ro") ? jezik : "sr";
+        Kartica g = novaKartica("https://www.google.com/search?hl=" + jz + ("sr".equals(jz) ? "" : "&lr=lang_" + jz) + "&num=10&q=" + kodiraj(upit), izvor.privatna);
+        List<Kartica> otvorene = new ArrayList<>();
+        otvorene.add(g);
+        cekajRezultate(izvor, cb, g, Math.max(1, Math.min(8, n)), zatvori, otvorene, 0);
+    }
+
+    void cekajRezultate(Kartica izvor, String cb, Kartica g, int n, boolean zatvori, List<Kartica> otvorene, int pokusaj) {
+        rucka.postDelayed(() -> {
+            if (!kartice.contains(g)) { zavrsiPretragu(izvor, cb, "{\"ok\":false,\"greska\":\"Kartica sa pretragom je zatvorena.\"}", otvorene, false); return; }
+            if (g.web.getProgress() < 100 && pokusaj < 180) { cekajRezultate(izvor, cb, g, n, zatvori, otvorene, pokusaj + 1); return; }
+            String u = g.url == null ? "" : g.url;
+            if (u.matches(".*(/sorry/|consent\\.|captcha).*") && pokusaj < 180) { cekajRezultate(izvor, cb, g, n, zatvori, otvorene, pokusaj + 1); return; }
+            g.web.evaluateJavascript(STANJE_GOOGLE, st -> {
+                String stanje = izJsString(st);
+                if (!"ok".equals(stanje) && pokusaj < 180) { cekajRezultate(izvor, cb, g, n, zatvori, otvorene, pokusaj + 1); return; }   // korisnik rešava „Nisam robot“ ili kolačiće
+                g.web.evaluateJavascript(IZVUCI_REZULTATE, v -> {
+                    JSONArray rez;
+                    try { rez = new JSONArray(v == null || "null".equals(v) ? "[]" : v); } catch (Exception e) { rez = new JSONArray(); }
+                    if (rez.length() == 0) {
+                        if (pokusaj < 25) { cekajRezultate(izvor, cb, g, n, zatvori, otvorene, pokusaj + 1); return; }
+                        zavrsiPretragu(izvor, cb, "{\"ok\":false,\"greska\":\"Na Google strani nisam našao rezultate (" + String.valueOf(g.naslov).replace("\"", "'") + ").\"}", otvorene, zatvori);
+                        return;
+                    }
+                    citajRedom(izvor, cb, rez, 0, Math.min(n, rez.length()), new JSONArray(), zatvori, otvorene);
+                });
+            });
+        }, 1000);
+    }
+
+    // Sajtovi se otvaraju jedan po jedan u novoj kartici (telefon je sporiji od računara), tekst se čita kad se strana učita
+    void citajRedom(Kartica izvor, String cb, JSONArray rez, int i, int n, JSONArray strane, boolean zatvori, List<Kartica> otvorene) {
+        if (i >= n) {
+            try { JSONObject o = new JSONObject(); o.put("ok", true); o.put("strane", strane); zavrsiPretragu(izvor, cb, o.toString(), otvorene, zatvori); }
+            catch (Exception e) { zavrsiPretragu(izvor, cb, "{\"ok\":false,\"greska\":\"Greška pri slanju.\"}", otvorene, zatvori); }
+            return;
+        }
+        JSONObject r = rez.optJSONObject(i);
+        String url = r == null ? "" : r.optString("url", "");
+        if (url.isEmpty()) { citajRedom(izvor, cb, rez, i + 1, n, strane, zatvori, otvorene); return; }
+        Kartica s = novaKartica(url, izvor.privatna);
+        otvorene.add(s);
+        cekajStranu(izvor, cb, rez, i, n, strane, zatvori, otvorene, s, r.optString("naslov", ""), 0);
+    }
+
+    void cekajStranu(Kartica izvor, String cb, JSONArray rez, int i, int n, JSONArray strane, boolean zatvori, List<Kartica> otvorene, Kartica s, String naslov, int pokusaj) {
+        rucka.postDelayed(() -> {
+            if (!kartice.contains(s)) { citajRedom(izvor, cb, rez, i + 1, n, strane, zatvori, otvorene); return; }
+            if (s.web.getProgress() < 100 && pokusaj < 30) { cekajStranu(izvor, cb, rez, i, n, strane, zatvori, otvorene, s, naslov, pokusaj + 1); return; }   // do 15 s
+            rucka.postDelayed(() -> s.web.evaluateJavascript(CITAJ_STRANU, v -> {
+                String tekst = izJsString(v);
+                if (tekst.length() > 80) {
+                    try { JSONObject o = new JSONObject(); o.put("url", s.url == null || s.url.isEmpty() ? rez.optJSONObject(i).optString("url") : s.url);
+                        o.put("naslov", naslov.isEmpty() ? s.web.getTitle() : naslov); o.put("tekst", tekst); strane.put(o); } catch (Exception e) { }
+                }
+                citajRedom(izvor, cb, rez, i + 1, n, strane, zatvori, otvorene);
+            }), 1200);
+        }, 500);
+    }
+
+    void zavrsiPretragu(Kartica izvor, String cb, String json, List<Kartica> otvorene, boolean zatvori) {
+        traziRadi = false;
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (kartice.contains(izvor)) izaberi(izvor);
+        if (zatvori) for (Kartica k : otvorene) if (kartice.contains(k) && k != izvor) zatvori(k);
+        if (kartice.contains(izvor)) izaberi(izvor);
+        vratiPretragu(izvor, cb, json);
+    }
+
+    void vratiPretragu(Kartica izvor, String cb, String json) {
+        runOnUiThread(() -> {
+            if (!kartice.contains(izvor)) return;
+            izvor.web.evaluateJavascript("window.__scoutviaTrazi&&window.__scoutviaTrazi(" + JSONObject.quote(cb) + "," + json + ")", null);
+        });
+    }
+
     // Most za Scoutvia sajt: čuvanje izveštaja/logoa i PDF. Ostali sajtovi ga ne mogu koristiti.
     class Most {
         final Kartica k;
@@ -858,6 +957,14 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 poruka("Fajl nije sačuvan: " + e.getMessage());
             }
+        }
+
+        // Traži i pročitaj (Scoutvia projekti): rezultat stiže preko window.__scoutviaTrazi(cb, json)
+        @JavascriptInterface
+        public void trazi(String cb, String upit, int n, String jezik, boolean zatvori) {
+            if (!dozvoljeno() || upit == null || upit.trim().isEmpty()) return;
+            String u = upit.trim().length() > 200 ? upit.trim().substring(0, 200) : upit.trim();
+            runOnUiThread(() -> traziIProcitaj(k, cb, u, n, jezik, zatvori));
         }
 
         @JavascriptInterface
